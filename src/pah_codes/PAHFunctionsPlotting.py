@@ -17,6 +17,7 @@ RECENT CHANGES
 # ':' phased out in favour of ';' for compatability on windows
 # extra 0 added to i in plotting so sorting is consistent on linux and windows
 # latex micron symbol in x label instead of word
+# cont_plotter can now handle global_spline_cont 
 
 
 
@@ -212,6 +213,8 @@ def cont_plotter(
     continuum = 0*wavelengths
     if 'mbb' in cont_type:
         continuum += DataCubeInst.mbb_cont[lower_i : upper_i, y, x]
+    if 'global' in cont_type:
+        continuum += DataCubeInst.global_spline_cont[lower_i : upper_i, y, x]
     if 'spline' in cont_type:
         continuum += DataCubeInst.spline_cont[lower_i : upper_i, y, x]
     if 'local' in cont_type:
@@ -239,6 +242,8 @@ def cont_plotter(
         continuum = 0*wavelengths
         if 'mbb' in extra_cont:
             continuum += DataCubeInst.mbb_cont[lower_i : upper_i, y, x]
+        if 'global' in extra_cont:
+            continuum += DataCubeInst.global_spline_cont[lower_i : upper_i, y, x]
         if 'spline' in extra_cont:
             continuum += DataCubeInst.spline_cont[lower_i : upper_i, y, x]
         if 'local' in extra_cont:
@@ -417,6 +422,8 @@ def multi_cont_plotter(
             continuum = 0*wavelengths
             if 'mbb' in cont_type:
                 continuum += DataCubeInst.mbb_cont[lower_i : upper_i, y, x]
+            if 'global' in cont_type:
+                continuum += DataCubeInst.global_spline_cont[lower_i : upper_i, y, x]
             if 'spline' in cont_type:
                 continuum += DataCubeInst.spline_cont[lower_i : upper_i, y, x]
             if 'local' in cont_type:
@@ -444,6 +451,8 @@ def multi_cont_plotter(
                 continuum = 0*wavelengths
                 if 'mbb' in extra_cont:
                     continuum = DataCubeInst.mbb_cont[lower_i : upper_i, y, x]
+                if 'global' in cont_type:
+                    continuum += DataCubeInst.global_spline_cont[lower_i : upper_i, y, x]
                 if 'spline' in extra_cont:
                     continuum += DataCubeInst.spline_cont[lower_i : upper_i, y, x]
                 if 'local' in extra_cont:
