@@ -8,11 +8,17 @@ Modified extensively on Sat Sep 27 10:27:00 2025 over spain
 """
 
 '''
-CHANGES TO APPLY
+RECENT CHANGES
 '''
 
-# added calculate_miri_R, renamed from CalculateR
-# removed bethany's continuum code
+
+
+# spline code updated: 
+# anchor_point has new methods for striaght line fitting
+# group_point function added with some specific use cases, alongside ap_group list to control it
+# spline_from_anchor_points now has ap_group kwarg, can take determine and use group_point
+
+
 
 '''
 TO DO
@@ -715,7 +721,7 @@ def anchor_point(
     ----------
     data : numpy.ndarray
         spectra data cube. assumes that the spectral axis is 0.
-    ap_ind : int
+    ap_ind : int, np.ndarray
         anchor point x index corresponding to the y val to be calculated.
     ap_method : int, optional
         approach to be used for determining the y val.
@@ -739,7 +745,10 @@ def anchor_point(
     N = data.shape[0]
     
     # index array ready for updating if needed
-    ap_ind_cube = ap_ind*np.ones((shape_y, shape_x)).astype(np.int64)
+    if isinstance(ap_ind, (int, np.int32, np.int64)) == True:
+        ap_ind_cube = ap_ind*np.ones((shape_y, shape_x)).astype(np.int64)
+    else:
+        ap_ind_cube = np.copy(ap_ind)
 
     # determining logic of all extra conditions now to avoid excessive nesting
     # trading efficiency for readability of code
@@ -808,10 +817,34 @@ def anchor_point(
         ap_y = np.nanmedian(data_median, axis=0)
         
     elif ap_method == 6 and ec_b == True: 
+        # puts anchor point in the middle of the most flat range of data provided
+        # note: this method relies on smooth data
+        # VARIABLE AP_IND
+        
+        # determine 1st, 2nd derivative to measure curvature
+        data_roc = np.gradient(data[ap_lb_ind - ext : ap_ub_ind + ext + 1], axis=0)
+        data_curve = np.gradient(data_roc, axis=0)
+        
+        # median over ext range of each point, most flat region is min of this
+        data_curve_median = np.ones((ap_ub_ind - ap_lb_ind, shape_y, shape_x))
+        for i in range(ap_ub_ind - ap_lb_ind):
+            # abs here means flat areas are smaller than inflection points, which are smaller than other regions in general
+            data_curve_median[i] = np.nanmedian(abs(data_curve[i : i + 2*ext + 1]), axis=0)
+        
+        ap_ind_cube = np.argmin(data_curve_median, axis=0) + ap_lb_ind
+
+        data_median = np.zeros((2*ext+1, shape_y, shape_x))
+        # set up trimmed data cube for nanmedian
+        for i, j in ((i, j) for i in range(shape_y) for j in range(shape_x)):
+            data_median[:, i, j] = data[ap_ind_cube[i, j] - ext : ap_ind_cube[i, j] + ext + 1, i, j]
+            
+        ap_y = np.nanmedian(data_median, axis=0)
+        
+    elif ap_method == 69420 and ec_b == True: 
         # method 5, intended to generate pairs of points at a minimum. 
         # compares min point to original index, final point on same side
         # VARIABLE AP_IND
-        
+
         # use bounds to calculate linear function, subtract from data
         d1 = np.nanmedian(data[ap_lb_ind - ext : ap_lb_ind + ext + 1], axis=0)
         d2 = np.nanmedian(data[ap_ub_ind - ext : ap_ub_ind + ext + 1], axis=0)
@@ -855,6 +888,197 @@ def anchor_point(
 
 
 
+def group_point(
+        data, 
+        ap_ind, 
+        ap_method=None, 
+        ext=None, 
+        ap_lb=None, 
+        ap_ub=None
+        ):
+    """
+    Determines anchor points in groups. Currently set up for very specific groups:
+        - case 1: ap_method 3, 6, 3
+        - case 2: ap_method 5, 3, 5
+        - case 3: ap_method 3, 5, 3
+
+    Parameters
+    ----------
+    data : numpy.ndarray
+        spectra data cube. assumes that the spectral axis is 0.
+    ap_ind : int
+        anchor point x index corresponding to the y val to be calculated.
+    ap_method : int, optional
+        approach to be used for determining the y val.
+    ext : int, optional
+        extent of bounds to be used in median calculations. if ext=2, median has 5 entires.
+    ap_lb_ind : int, optional
+        index of lower bound used for some methods.
+    ap_ub_ind : int, optional
+        index of upper bound used for some methods.
+        
+    Returns
+    -------
+    ap_y : int
+        y val corresponding to ap_x, together making an anchor point used for spline calculation.
+    ap_ind_cube : np.ndarray
+        2d index array of spatial shape matching data, in case index varies with pixel
+    """      
+    new = np.newaxis
+    # shape of data
+    shape_y, shape_x = data[0].shape
+    # how many anchor points are present
+    M = len(ap_ind)
+    
+    # determine case based on M and ap_method 
+    ap_y = np.zeros((M, shape_y, shape_x))
+    ap_ind_cube = np.zeros((M, shape_y, shape_x))
+    
+    # case 1: 3 points on a linear function, placed by centre on line
+    if np.array_equal(ap_method, np.array([3, 6, 3], dtype=np.int64)) == True:
+        # first, determine placement of central anchor
+        ap_y1, ap_ind_cube1 = anchor_point(
+                data, 
+                ap_ind[1], 
+                ap_method=ap_method[1], 
+                ext=ext[1], 
+                ap_lb_ind=ap_lb[1], 
+                ap_ub_ind=ap_ub[1]
+                )
+        
+        # shift other lines based off of how central anchor moved, needs to be done element-wise
+        lower_ind_sep = ap_ind[1] - ap_ind[0]
+        upper_ind_sep = ap_ind[2] - ap_ind[1]
+        new_lower_ind = ap_ind_cube1 - lower_ind_sep
+        new_upper_ind = ap_ind_cube1 + upper_ind_sep
+        for i, j in ((i, j) for i in range(shape_y) for j in range(shape_x)):
+            if data[0,i,j] != 0:
+                ap_y[0,i,j], ap_ind_cube[0,i,j] = anchor_point(
+                        data[:,i,j][:,new,new], 
+                        new_lower_ind[i,j], 
+                        ap_method=3, 
+                        ext=ext[0], 
+                        ap_lb_ind=new_lower_ind[i,j], 
+                        ap_ub_ind=new_upper_ind[i,j]
+                        )
+                ap_y[1,i,j], ap_ind_cube[1,i,j] = anchor_point(
+                        data[:,i,j][:,new,new], 
+                        ap_ind_cube1[i,j], 
+                        ap_method=3, 
+                        ext=ext[1], 
+                        ap_lb_ind=new_lower_ind[i,j], 
+                        ap_ub_ind=new_upper_ind[i,j]
+                        )
+                ap_y[2,i,j], ap_ind_cube[2,i,j] = anchor_point(
+                        data[:,i,j][:,new,new], 
+                        new_upper_ind[i,j], 
+                        ap_method=3, 
+                        ext=ext[2], 
+                        ap_lb_ind=new_lower_ind[i,j], 
+                        ap_ub_ind=new_upper_ind[i,j]
+                        )
+                
+    # case 2: 3 points fit to a linear function, bounds set by local minima
+    elif np.array_equal(ap_method, np.array([5, 3, 5], dtype=np.int64)) == True:
+        # first, determine placement of upper and lower bounds
+        ap_y0, ap_ind_cube0 = anchor_point(
+                data, 
+                ap_ind[0], 
+                ap_method=ap_method[0], 
+                ext=ext[0], 
+                ap_lb_ind=ap_lb[0], 
+                ap_ub_ind=ap_ub[0]
+                )
+        ap_y2, ap_ind_cube2 = anchor_point(
+                data, 
+                ap_ind[2], 
+                ap_method=ap_method[2], 
+                ext=ext[2], 
+                ap_lb_ind=ap_lb[2], 
+                ap_ub_ind=ap_ub[2]
+                )
+        
+        # put a method 3 line with middle ind an avg, above ind the bounds and first, last ind
+        ap_ind_cube1 = (ap_ind_cube2 + ap_ind_cube0)//2
+        new_lower_ind = ap_ind_cube0
+        new_upper_ind = ap_ind_cube2
+        for i, j in ((i, j) for i in range(shape_y) for j in range(shape_x)):
+            if data[0,i,j] != 0:
+                ap_y[0,i,j], ap_ind_cube[0,i,j] = anchor_point(
+                        data[:,i,j][:,new,new], 
+                        new_lower_ind[i,j], 
+                        ap_method=3, 
+                        ext=ext[0], 
+                        ap_lb_ind=new_lower_ind[i,j], 
+                        ap_ub_ind=new_upper_ind[i,j]
+                        )
+                ap_y[1,i,j], ap_ind_cube[1,i,j] = anchor_point(
+                        data[:,i,j][:,new,new], 
+                        ap_ind_cube1[i,j], 
+                        ap_method=3, 
+                        ext=ext[1], 
+                        ap_lb_ind=new_lower_ind[i,j], 
+                        ap_ub_ind=new_upper_ind[i,j]
+                        )
+                ap_y[2,i,j], ap_ind_cube[2,i,j] = anchor_point(
+                        data[:,i,j][:,new,new], 
+                        new_upper_ind[i,j], 
+                        ap_method=3, 
+                        ext=ext[2], 
+                        ap_lb_ind=new_lower_ind[i,j], 
+                        ap_ub_ind=new_upper_ind[i,j]
+                        )
+                
+    # case 3: 3 points on a linear function, placed by central min
+    elif np.array_equal(ap_method, np.array([3, 5, 3], dtype=np.int64)) == True:
+        # first, determine placement of central anchor
+        ap_y1, ap_ind_cube1 = anchor_point(
+                data, 
+                ap_ind[1], 
+                ap_method=ap_method[1], 
+                ext=ext[1], 
+                ap_lb_ind=ap_lb[1], 
+                ap_ub_ind=ap_ub[1]
+                )
+        
+        # shift other lines based off of how central anchor moved, needs to be done element-wise
+        lower_ind_sep = ap_ind[1] - ap_ind[0]
+        upper_ind_sep = ap_ind[2] - ap_ind[1]
+        new_lower_ind = ap_ind_cube1 - lower_ind_sep
+        new_upper_ind = ap_ind_cube1 + upper_ind_sep
+        for i, j in ((i, j) for i in range(shape_y) for j in range(shape_x)):
+            if data[0,i,j] != 0:
+                ap_y[0,i,j], ap_ind_cube[0,i,j] = anchor_point(
+                        data[:,i,j][:,new,new], 
+                        new_lower_ind[i,j], 
+                        ap_method=3, 
+                        ext=ext[0], 
+                        ap_lb_ind=new_lower_ind[i,j], 
+                        ap_ub_ind=new_upper_ind[i,j]
+                        )
+                ap_y[1,i,j], ap_ind_cube[1,i,j] = anchor_point(
+                        data[:,i,j][:,new,new], 
+                        ap_ind_cube[i,j], 
+                        ap_method=3, 
+                        ext=ext[1], 
+                        ap_lb_ind=new_lower_ind[i,j], 
+                        ap_ub_ind=new_upper_ind[i,j]
+                        )
+                ap_y[2,i,j], ap_ind_cube[2,i,j] = anchor_point(
+                        data[:,i,j][:,new,new], 
+                        new_upper_ind[i,j], 
+                        ap_method=3, 
+                        ext=ext[2], 
+                        ap_lb_ind=new_lower_ind[i,j], 
+                        ap_ub_ind=new_upper_ind[i,j]
+                        )
+                
+    else:
+        print('oops!')
+    return ap_y, ap_ind_cube
+
+
+
 def spline_from_anchor_points(
         wavelengths, 
         data, 
@@ -863,6 +1087,7 @@ def spline_from_anchor_points(
         ext=None, 
         ap_lb=None, 
         ap_ub=None, 
+        ap_group=None
         ):
     """
     Turns a list of wavelengths into anchor points, and fits a spline to them.
@@ -883,6 +1108,8 @@ def spline_from_anchor_points(
         wavelengths of lower bounds used for some methods.
     ap_ub : list of int, optional
         wavelengths of upper bounds used for some methods.
+    ap_group : list of int, optional
+        any anchor points to be considered together, grouped by int
         
     Returns
     -------
@@ -922,23 +1149,60 @@ def spline_from_anchor_points(
     # calculating the anchor point y vals and update x vals if needed
     ap_y = np.zeros((M, shape_y, shape_x))
     ap_x_cube = np.zeros((M, shape_y, shape_x))
-    # each input is a list/ndarray of the same length
+    
+    # determine what groups are present if any, and where. determined by having group in name
+    unique_count = 0
+    if ap_group is not None:
+        # if 0 only, unique_count is 1, subtract away
+        unique_count = len(set(ap_group)) - 1
+        
+    # want to first update any indices belonging to groups, then skip these later
+    ap_skip = np.zeros(M)
+    
+    # first do the group w
+    if unique_count > 0:
+        # determine groups by using the min incrementally
+        ap_group_remain = np.copy(ap_group).astype(np.float64)
+        ap_group_remain[ap_group == 0] = np.nan
+        for i in range(unique_count):
+            group_id = np.nanmin(ap_group_remain)
+            group_ind = np.where(ap_group_remain == group_id)
+            ap_skip[group_ind] = 1
+            ap_group_remain[group_ind] = np.nan
+            
+            ap_y[group_ind], ap_ind_cube[group_ind] = group_point(
+                data_nonan, 
+                ap_ind[group_ind], 
+                ap_method=ap_method[group_ind], 
+                ext=ext[group_ind], 
+                ap_lb=ap_lb_ind[group_ind], 
+                ap_ub=ap_ub_ind[group_ind]
+                )
+            ap_x_cube[group_ind] = wavelengths[ap_ind_cube[group_ind]]
+
+    # next do any remaining w not in groups, could be all of them
     for w, ind in enumerate(ap_ind):
-        ap_y[w], ap_ind_cube[w] = anchor_point(
-            data_nonan, 
-            ind, 
-            ap_method=ap_method[w], 
-            ext=ext[w], 
-            ap_lb_ind=ap_lb_ind[w], 
-            ap_ub_ind=ap_ub_ind[w]
-            )
-        ap_x_cube[w] = wavelengths[ap_ind_cube[w]]
+        if ap_skip[w] == 0:
+            ap_y[w], ap_ind_cube[w] = anchor_point(
+                data_nonan, 
+                ind, 
+                ap_method=ap_method[w], 
+                ext=ext[w], 
+                ap_lb_ind=ap_lb_ind[w], 
+                ap_ub_ind=ap_ub_ind[w]
+                )
+            ap_x_cube[w] = wavelengths[ap_ind_cube[w]]
       
     # calculate BSpline instance
     # make_splrep can have y be a cube, but x cannot. So loop needed
     spl = np.zeros(data.shape)
     for i, j in ((i, j) for i in range(shape_y) for j in range(shape_x)):
-        spl_func = make_splrep(ap_x_cube[:, i, j], ap_y[:, i, j])
-        spl[:, i, j] = spl_func(wavelengths)
+        # dont attempt spline where there is no data, try further prevents chaos
+        if data_nonan[0,i,j] != 0:
+            try:
+                spl_func = make_splrep(ap_x_cube[:, i, j], ap_y[:, i, j])
+                spl[:, i, j] = spl_func(wavelengths)
+            except:
+                pass
         
     return spl, ap_x_cube
