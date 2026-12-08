@@ -9,33 +9,18 @@ Modified exrensively on Sat Sep 27 10:27:00 2025 over spain
 """
 
 '''
-CHANGES TO APPLY
+RECENT CHANGES
 '''
 
-# updated spectra_stitcher to deal with pupd at boundary
-# simplified spectra_stitcher, will need to test on ppahs
-# removed old spline code
-# removed calculate R, moved to functions
-# simplified regions import
-# made anchor_points arg 3d always # XXX
-# made regrid able to handle errors # XXX
 
-# renaming methods: 
-# nan_replacer -> replace_nan
-# emission_line_remover -> mask_line
-# loading_function -> initiate_fits
-# loading_function_txt -> initiate_txt
-# fov_trim -> trim_fov
-# mbb_continuum -> calc_cont_mbb
-# spline_continuum -> calc_cont_spline
-# linear_continuum -> calc_cont_linear
-# pah_feature_integrator -> integrate
-# pah_properties -> calc_pah_properties
-# error_finder -> calc_error
-# spectra_stitcher -> stitch_data
-# rand_index_gen -> generate_random_index
 
-# renaming variables:
+# made remove_nans fully handle nirspec detector gaps, 
+# added a nirspec_scorched_earth kwarg that makes all possible vals in here 0 instead of a rolling empty region
+# made anchor_points arg 3d always
+# made regrid able to handle errors
+# made calc_cont spline able to handle anchor cubs where they are specified, update single pixels, support for global cont
+# 
+
 
 
 '''
@@ -107,6 +92,8 @@ class DataCube:
         The values of the spectrum, in JWST index format (wavelength first), not modified.
     data : numpy.ndarray
         The values of the spectrum, in JWST index format (wavelength first), can have emission lines removed.
+    error : numpy.ndarray
+        Errors of the spectrum from the JWST pipeline, in JWST index format (wavelength first).
     header : dict
         ext 1 JWST header.
     instrument_header : dict
@@ -233,8 +220,15 @@ class DataCube:
         #extracting image data
         data = image_file[1]
         data = data[:, np.newaxis, np.newaxis]
-        #error_data = fits.getdata(image_file, ext=2)
+
         original_data = np.copy(data)
+        
+        # error may or may not exist
+        try:
+            error = image_file[2]
+            error = error[:, np.newaxis, np.newaxis]
+        except:
+            error = np.zeros(data.shape)
 
         #making wavelength array, in micrometers
         wavelengths = image_file[0]
@@ -258,11 +252,11 @@ class DataCube:
         # determining where fov is based on NaNs, unused here
         fov_mask = 'unused'
         
-        return DataCube(fits_file, wavelengths, original_data, data, header, instrument_header, shape, overlap, fov_mask)
+        return DataCube(fits_file, wavelengths, original_data, data, error, header, instrument_header, shape, overlap, fov_mask)
         
         
         
-    def replace_nan(self, nirspec=None, scorched_earth=True):
+    def replace_nan(self, nirspec=None, nirspec_scorched_earth=False):
         """
         replaces the nans of a datacube, while leaving the edge nans intact. Nans are replaced with the 
         data that comes immediately before, assuming that data with a large gap of nans in the data has 
@@ -272,7 +266,7 @@ class DataCube:
         ----------
         nirspec : int, optional
             Nirspec spectra have a gap, so a range of indices are ignored where the gap occurs.
-        scorched_earth : bool, optional
+        nirspec_scorched_earth : bool, optional
             if True, all nirspec vals in the problem range are 0, instead of just the nans.
         """
         
@@ -283,36 +277,37 @@ class DataCube:
         edge = where_are_nans[0]
         
         if nirspec is not None:
-            # set a gap in the middle of the band to 0 instead of previous
-            # what the gap is depends on IFU grating filter combo
-            # use largest possible gap extent because i don't know what the segment slices are
-            # extend the largest possible gap by a little, just in case
+            # gap is depends on IFU grating filter combo, use largest possible gap extent, just in case
             # segment 1, g140h-f100lp (1.4078-1.4858)
-            # segment 2, g235h-f170lp (2.3607-2.4915)
-            # segment 3, g395h-f290lp (3.9828-4.1809) 
-            if nirspec == 1:
+            if nirspec == 1: 
                 lower = 1860
                 upper = 2200
-            elif nirspec == 2:
+            # segment 2, g235h-f170lp (2.3607-2.4915)
+            elif nirspec == 2: 
                 lower = 1760
                 upper = 2110
-            elif nirspec == 3:
+            # segment 3, g395h-f290lp (3.9828-4.1809) 
+            elif nirspec == 3: 
                 lower = 1670
                 upper = 2010
-            elif nirspec == True:
-                print('danger! update!!!')
+            # segment not specified, so can accompdate all gaps at the cost of discarding more data
             else: 
                 lower = 1670
                 upper = 2200
             
-            if scorched_earth == True: # not edge, ~ operator
+            # if good data in the gap region is kept, or if it is all removed
+            if nirspec_scorched_earth == True: 
                 for i in range(lower, upper):
+                    # not edge, ~ operator because edge is bool
                     data[i][~ edge] = 0 
             else:
                 for i in range(lower, upper):
                     where_are_nans_nirspec = np.isnan(data[i]) 
                     # make 0 only if data[i] is nan, and data[0] is not nan (AND NOT, & ~ operator)
                     data[i][where_are_nans_nirspec & ~ edge] = 0
+                    
+                    # remove this nan from overall consideration
+                    where_are_nans[i][where_are_nans_nirspec & ~ edge] = False
 
             for y, x in ((y, x) for y in range(self.shape[0]) for x in range(self.shape[1])):
                 if any(where_are_nans[:,y,x]) == True and edge[y,x] == False:
@@ -334,7 +329,7 @@ class DataCube:
     def trim_fov(self, region_file, original_data=False):
         """
         replaces noisy edge pixels with nans, using a provided region file generated in ds9.
-        does not trim original_data. 
+        does not trim original_data by default. 
         
         Parameters
         ----------
@@ -369,6 +364,7 @@ class DataCube:
             self.original_data = original_data
 
     
+
     def mask_line(self, wave_list, tight=False):
         """
         Wrapper for line_replacement, intended to remove isolated emission and
@@ -497,16 +493,21 @@ class DataCube:
         
         
         
-    def calc_cont_spline(self, ap_file_loc, mbb_cont_sub=False):
+    def calc_cont_spline(self, ap_file_loc, mbb_cont_sub=False, global_cont=False, global_cont_sub=False, update_pix=None):
         """
         wrapper function for spline continuum code.
 
         Parameters
         ----------
-        ap_file_loc : string
-            file location of the anchor point info file
+        ap_file_loc : string OR np.ndarray
+            file location of the anchor point info file 
+                OR array that would be loaded out of this file location.
        mbb_cont_sub : boolean 
            subtract mbb_cont from data before calculating spline_cont
+       global_cont_sub : boolean 
+           subtract global_spline_cont from data before calculating spline_cont
+       update_pix : int tuple, optional
+           if not None, the single index to update
         """
         
         wavelengths = self.wavelengths
@@ -516,14 +517,37 @@ class DataCube:
         if mbb_cont_sub == True:
             data -= self.mbb_cont
             
-        # getting ap info from txt file
-        ap_file = np.loadtxt(
-            ap_file_loc, 
-            skiprows=1, 
-            unpack=True)
-        ap_x, ap_method, ext, ap_lb, ap_ub = ap_file
-        ext = ext.astype(np.int64)
+        # subtract global_spline_cont if enabled
+        if global_cont_sub == True:
+            data -= self.global_spline_cont
+            
+        # ap info type
+        if isinstance(ap_file_loc, str) == True:
+            # ap_file comes from txt file
+            ap_file = np.loadtxt(
+                ap_file_loc, 
+                skiprows=1, 
+                unpack=True)
+        else:
+            # ap_file is specified directly
+            ap_file = np.copy(ap_file_loc)
         
+        # file may have not specified ap_group
+        if len(ap_file[:,0]) == 5:
+            ap_x, ap_method, ext, ap_lb, ap_ub = ap_file
+            ap_group = 0*ext
+        else:
+            ap_x, ap_method, ext, ap_lb, ap_ub, ap_group = ap_file
+        
+        # tidying up array dtype
+        ext = ext.astype(np.int64)
+        ap_group = ap_group.astype(np.int64)
+        
+        # check if updating a pixel
+        if update_pix is not None:
+            y_ind, x_ind = update_pix
+            data = data[:,y_ind, x_ind][:,new,new]
+            
         spline_cont, anchor_points = pahf.spline_from_anchor_points(
             wavelengths, 
             data, 
@@ -531,10 +555,24 @@ class DataCube:
             ap_method=ap_method, 
             ext=ext, 
             ap_lb=ap_lb, 
-            ap_ub=ap_ub)
+            ap_ub=ap_ub,
+            ap_group=ap_group)
         
-        self.spline_cont = spline_cont
-        self.anchor_points = anchor_points
+        # save or update vals
+        if global_cont == True:
+            if update_pix is not None:
+                self.global_spline_cont[:, y_ind, x_ind] = spline_cont[:,0,0]
+                self.global_anchor_points[:, y_ind, x_ind] = anchor_points[:,0,0]
+            else:
+                self.global_spline_cont = spline_cont
+                self.global_anchor_points = anchor_points
+        else:
+            if update_pix is not None:
+                self.spline_cont[:, y_ind, x_ind] = spline_cont[:, y_ind, x_ind]
+                self.anchor_points[:, y_ind, x_ind] = anchor_points[:, y_ind, x_ind]
+            else:
+                self.spline_cont = spline_cont
+                self.anchor_points = anchor_points
         
 
     
