@@ -20,6 +20,8 @@ TO DO
 
 # investigate astropy unit and constant imports and classify better
 
+# finish the improvements on continuum code for NGC6644
+
 '''
 IMPORTING MODULES
 '''
@@ -285,8 +287,7 @@ def print_time(msg, start_time=None):
   
 def png_combine(directory_loc, pdf_name, reso=100, delete=True):
     """
-    Regrids data cube. Can specify starting indices to ensure for example that a 2x2 central source
-    becomes 1 pixel and not a quarter of 4 pixels.
+    Merges several png files into a single pdf file.
 
     Parameters
     ----------
@@ -729,9 +730,16 @@ def anchor_point(
     -------
     ap_y : int
         y val corresponding to ap_x, together making an anchor point used for spline calculation.
+    ap_ind_cube : np.ndarray
+        2d index array of spatial shape matching data, in case index varies with pixel
     """    
-    # convinience variable
+    new = np.newaxis
+    # shape of data
+    shape_y, shape_x = data[0].shape
     N = data.shape[0]
+    
+    # index array ready for updating if needed
+    ap_ind_cube = ap_ind*np.ones((shape_y, shape_x)).astype(np.int64)
 
     # determining logic of all extra conditions now to avoid excessive nesting
     # trading efficiency for readability of code
@@ -773,13 +781,77 @@ def anchor_point(
         d1 = np.nanmedian(data[ap_lb_ind - ext : ap_lb_ind + ext + 1], axis=0)
         d2 = np.nanmedian(data[ap_ub_ind - ext : ap_ub_ind + ext + 1], axis=0)
         ap_y = (d1 + d2)/2
+
+    elif ap_method == 5 and ec_b == True: 
+        # subtracts a line from data, places anchor point at min of this
+        # VARIABLE AP_IND
+
+        # use bounds to calculate linear function, subtract from data
+        d1 = np.nanmedian(data[ap_lb_ind - ext : ap_lb_ind + ext + 1], axis=0)
+        d2 = np.nanmedian(data[ap_ub_ind - ext : ap_ub_ind + ext + 1], axis=0)
+        # define line in terms of indices
+        m = (d2 - d1)/(ap_ub_ind - ap_lb_ind)
+        inds = np.arange(ap_lb_ind, ap_ub_ind, 1).astype(np.int64)
         
+        line_cube = m[new, :, :]*(inds[:, new, new] - ap_lb_ind) + d1
+        
+        # anchor point will be min of this line subtracted data
+        new_data = data[ap_lb_ind : ap_ub_ind] - line_cube
+        
+        ap_ind_cube = np.argmin(new_data, axis=0) + ap_lb_ind
+        data_median = np.zeros((2*ext+1, shape_y, shape_x))
+        
+        # set up trimmed data cube for nanmedian
+        for i, j in ((i, j) for i in range(shape_y) for j in range(shape_x)):
+            data_median[:, i, j] = data[ap_ind_cube[i, j] - ext : ap_ind_cube[i, j] + ext + 1, i, j]
+            
+        ap_y = np.nanmedian(data_median, axis=0)
+        
+    elif ap_method == 6 and ec_b == True: 
+        # method 5, intended to generate pairs of points at a minimum. 
+        # compares min point to original index, final point on same side
+        # VARIABLE AP_IND
+        
+        # use bounds to calculate linear function, subtract from data
+        d1 = np.nanmedian(data[ap_lb_ind - ext : ap_lb_ind + ext + 1], axis=0)
+        d2 = np.nanmedian(data[ap_ub_ind - ext : ap_ub_ind + ext + 1], axis=0)
+        # define line in terms of indices
+        m = (d2 - d1)/(ap_ub_ind - ap_lb_ind)
+        inds = np.arange(ap_lb_ind, ap_ub_ind, 1).astype(np.int64)
+        
+        line_cube = m[new, :, :]*(inds[:, new, new] - ap_lb_ind) + d1
+        
+        # anchor point will be min of this line subtracted data
+        new_data = data[ap_lb_ind : ap_ub_ind] - line_cube
+        
+        ap_ind_cube = np.argmin(new_data, axis=0) + ap_lb_ind
+        
+        # shift the cube in a direction based on which bound ap_ind is closer to
+        # if distance is somehow equal or otherwise invalid, no shift
+        distance = np.array([ap_ub_ind - ap_ind, ap_ind - ap_lb_ind])
+        if distance[0] > distance[1]:
+            # shift down by 20 or to lower bound
+            shift = np.min([ap_ind - ap_lb_ind, 20])
+            ap_ind_cube = ap_ind_cube - shift
+        elif distance[0] < distance[1]:
+            # shift up by 20 or upper bound
+            shift = np.max([ap_ub_ind - ap_ind, 20])
+            ap_ind_cube = ap_ind_cube + shift
+
+        data_median = np.zeros((2*ext+1, shape_y, shape_x))
+        
+        # set up trimmed data cube for nanmedian
+        for i, j in ((i, j) for i in range(shape_y) for j in range(shape_x)):
+            data_median[:, i, j] = data[ap_ind_cube[i, j] - ext : ap_ind_cube[i, j] + ext + 1, i, j]
+            
+        ap_y = np.nanmedian(data_median, axis=0)
+           
     else:
         # use data[ind] only, unless the conditions are met for something more complex.
         # this is the expected output if ap_method=0, or if the intended args are incorrect.
         ap_y = data[ap_ind]
             
-    return ap_y
+    return ap_y, ap_ind_cube
 
 
 
@@ -790,7 +862,7 @@ def spline_from_anchor_points(
         ap_method=None, 
         ext=None, 
         ap_lb=None, 
-        ap_ub=None
+        ap_ub=None, 
         ):
     """
     Turns a list of wavelengths into anchor points, and fits a spline to them.
@@ -816,7 +888,11 @@ def spline_from_anchor_points(
     -------
     spl : numpy.ndarray
         spline fits applied to wavelengths, same shape as data.
+    ap_x_cube : numpy.ndarray
+        anchor point wavelengths in a cube, allowing for a given anchor point
+        to vary spatially, if the method calls for it.
     """   
+    new = np.newaxis
     # shape of data
     shape_y, shape_x = data[0].shape
     M = ap_x.shape[0]
@@ -827,6 +903,9 @@ def spline_from_anchor_points(
     
     # convert ap_x to ap_ind
     ap_ind = wave_to_ind(wavelengths, ap_x)
+    
+    # turn into cube
+    ap_ind_cube = ap_ind[:, new, new]*np.ones((M, shape_y, shape_x)).astype(np.int64)
     
     # need both ap_lb and ap_ub to not be None for their routines to function
     if ap_lb is not None and ap_ub is not None:
@@ -840,11 +919,12 @@ def spline_from_anchor_points(
     if ap_method is None:
         ap_method = [None]*M
     
-    # calculating the anchor point y vals
+    # calculating the anchor point y vals and update x vals if needed
     ap_y = np.zeros((M, shape_y, shape_x))
+    ap_x_cube = np.zeros((M, shape_y, shape_x))
     # each input is a list/ndarray of the same length
     for w, ind in enumerate(ap_ind):
-        ap_y[w] = anchor_point(
+        ap_y[w], ap_ind_cube[w] = anchor_point(
             data_nonan, 
             ind, 
             ap_method=ap_method[w], 
@@ -852,8 +932,13 @@ def spline_from_anchor_points(
             ap_lb_ind=ap_lb_ind[w], 
             ap_ub_ind=ap_ub_ind[w]
             )
-    
+        ap_x_cube[w] = wavelengths[ap_ind_cube[w]]
+      
     # calculate BSpline instance
-    spl_func = make_splrep(ap_x, ap_y)
-    spl = spl_func(wavelengths)
-    return spl
+    # make_splrep can have y be a cube, but x cannot. So loop needed
+    spl = np.zeros(data.shape)
+    for i, j in ((i, j) for i in range(shape_y) for j in range(shape_x)):
+        spl_func = make_splrep(ap_x_cube[:, i, j], ap_y[:, i, j])
+        spl[:, i, j] = spl_func(wavelengths)
+        
+    return spl, ap_x_cube

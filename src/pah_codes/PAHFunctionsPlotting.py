@@ -9,12 +9,16 @@ Generalized and simplified on Thurs Jan 29 6:03:00 during SOGS meeting
 """
 
 '''
-CHANGES TO APPLY
+RECENT CHANGES
 '''
 
-# made ylim for multiplotting 1.2 if feature norm is self
 
-# XXX NOTE: this version has no y axis label in cont_plotter so all boxes are the same size! not applied in NGC6644 atm
+
+# ':' phased out in favour of ';' for compatability on windows
+# extra 0 added to i in plotting so sorting is consistent on linux and windows
+# latex micron symbol in x label instead of word
+
+
 
 '''
 TO DO
@@ -24,7 +28,10 @@ TO DO
 
 # more robust units w.r.t. y axis with more accurate titles 
 
+# make any colons replaced with semicolons or something in the temp file names, windows
+# does not like colons here
 
+# XXX NOTE: this version has no y axis label in cont_plotter so all boxes are the same size! not applied in NGC6644 atm
 
 
 '''
@@ -83,7 +90,10 @@ def line_removal_plotter(
         i = f'{y}, {x}'
     elif len(indices) == 3:
         i, y, x = indices
-        i = f'{i}: {y}, {x}'
+        if i < 10:
+            i = f'0{i}; {y}, {x}'
+        else:
+            i = f'{i}; {y}, {x}'
 
     else:
         i = 'bad indices'
@@ -126,7 +136,7 @@ def line_removal_plotter(
     ax.tick_params(axis='y', which='minor', labelleft='on', right=True)
     ax.yaxis.set_minor_locator(AutoMinorLocator())
     ax.xaxis.set_minor_locator(AutoMinorLocator())
-    plt.xlabel('Wavelength (micron)', fontsize=16)
+    plt.xlabel(r'Wavelength ($\mu$m)', fontsize=16)
     plt.ylabel(f'Flux {y_units}', fontsize=16)
     plt.xticks(fontsize=14)
     plt.yticks(fontsize=14)
@@ -181,7 +191,10 @@ def cont_plotter(
         i = f'{y}, {x}'
     elif len(indices) == 3:
         i, y, x = indices
-        i = f'{i}: {y}, {x}'
+        if i < 10:
+            i = f'0{i}; {y}, {x}'
+        else:
+            i = f'{i}; {y}, {x}'
 
     else:
         i = 'bad indices'
@@ -266,7 +279,7 @@ def cont_plotter(
     
     # plotting anchor points if enabled
     if anchor_points is not None:
-        for j, line in enumerate(anchor_points):
+        for j, line in enumerate(anchor_points[:, y, x]):
             plt.plot([line, line], [lower_bound, upper_bound], color='green', linestyle='dashed', alpha=0.5)
     
     # plotting mbb points if enabled
@@ -287,7 +300,7 @@ def cont_plotter(
     ax.tick_params(axis='y', which='minor', labelleft='on', right=True)
     ax.yaxis.set_minor_locator(AutoMinorLocator())
     ax.xaxis.set_minor_locator(AutoMinorLocator())
-    plt.xlabel('Wavelength (micron)', fontsize=16)
+    plt.xlabel(r'Wavelength ($\mu$m)', fontsize=16)
     plt.xticks(fontsize=14)
     
     # y axis logic
@@ -352,7 +365,10 @@ def multi_cont_plotter(
         i = f'{y}, {x}'
     elif len(indices) == 3:
         i, y, x = indices
-        i = f'{i}: {y}, {x}'
+        if i < 10:
+            i = f'0{i}; {y}, {x}'
+        else:
+            i = f'{i}; {y}, {x}'
 
     else:
         i = 'bad indices'
@@ -499,7 +515,7 @@ def multi_cont_plotter(
     
     # plotting anchor points if enabled
     if anchor_points is not None:
-        for j, line in enumerate(anchor_points):
+        for j, line in enumerate(anchor_points[:, y, x]):
             plt.plot([line, line], [lower_y, upper_y], color='green', linestyle='dashed', alpha=0.5)
     
     # plotting mbb points if enabled
@@ -521,7 +537,7 @@ def multi_cont_plotter(
     ax.tick_params(axis='y', which='minor', labelleft='on', right=True)
     ax.yaxis.set_minor_locator(AutoMinorLocator())
     ax.xaxis.set_minor_locator(AutoMinorLocator())
-    plt.xlabel('Wavelength (micron)', fontsize=16)
+    plt.xlabel(r'Wavelength ($\mu$m)', fontsize=16)
     plt.ylabel(f'Flux {y_units}', fontsize=16)
     plt.xticks(fontsize=14)
     plt.yticks(fontsize=14)
@@ -622,8 +638,8 @@ def image_plotter(
 
 # XXX least squares plotting for mbb fitting case comparison
 def ls_plotter(i, y, x, least_squares, least_squares2, minA, minT, minA2, minT2, resolution):
-    ax = plt.figure(f'{i}: {y}, {x}', figsize=(18,10)).add_subplot(121)
-    plt.title(f'{i}: {y}, {x}, case 1 anchors')
+    ax = plt.figure(f'{i}; {y}, {x}', figsize=(18,10)).add_subplot(121)
+    plt.title(f'{i}; {y}, {x}, case 1 anchors')
     plt.imshow(np.log10(least_squares), vmin=0.1, vmax=10)
     plt.scatter([minA], [minT], color='blue', edgecolors='yellow')
     ax.invert_yaxis()
@@ -638,8 +654,8 @@ def ls_plotter(i, y, x, least_squares, least_squares2, minA, minT, minA2, minT2,
     plt.xticks(fontsize=14)
     plt.yticks(fontsize=14)
     
-    ax = plt.figure(f'{i}: {y}, {x}', figsize=(18,10)).add_subplot(122)
-    plt.title(f'{i}: {y}, {x}, case 2 anchors')
+    ax = plt.figure(f'{i}; {y}, {x}', figsize=(18,10)).add_subplot(122)
+    plt.title(f'{i}; {y}, {x}, case 2 anchors')
     plt.imshow(np.log10(least_squares2), vmin=0.1, vmax=10)
     plt.scatter([minA2], [minT2], color='blue', edgecolors='yellow')
     ax.invert_yaxis()

@@ -17,6 +17,8 @@ CHANGES TO APPLY
 # removed old spline code
 # removed calculate R, moved to functions
 # simplified regions import
+# made anchor_points arg 3d always # XXX
+# made regrid able to handle errors # XXX
 
 # renaming methods: 
 # nan_replacer -> replace_nan
@@ -260,7 +262,7 @@ class DataCube:
         
         
         
-    def replace_nan(self, nirspec=False):
+    def replace_nan(self, nirspec=None, scorched_earth=True):
         """
         replaces the nans of a datacube, while leaving the edge nans intact. Nans are replaced with the 
         data that comes immediately before, assuming that data with a large gap of nans in the data has 
@@ -268,30 +270,59 @@ class DataCube:
 
         Parameters
         ----------
-        nirspec : bool
+        nirspec : int, optional
             Nirspec spectra have a gap, so a range of indices are ignored where the gap occurs.
+        scorched_earth : bool, optional
+            if True, all nirspec vals in the problem range are 0, instead of just the nans.
         """
         
         data = np.copy(self.data)
         
         N = len(data[:,0,0])
         where_are_nans = np.isnan(data) 
+        edge = where_are_nans[0]
         
-        if nirspec == True:
+        if nirspec is not None:
             # set a gap in the middle of the band to 0 instead of previous
-            for i in range(1690, 2010):
-                where_are_nans_nirspec = np.isnan(data[i]) 
-                data[i][where_are_nans_nirspec] = 0
-                
+            # what the gap is depends on IFU grating filter combo
+            # use largest possible gap extent because i don't know what the segment slices are
+            # extend the largest possible gap by a little, just in case
+            # segment 1, g140h-f100lp (1.4078-1.4858)
+            # segment 2, g235h-f170lp (2.3607-2.4915)
+            # segment 3, g395h-f290lp (3.9828-4.1809) 
+            if nirspec == 1:
+                lower = 1860
+                upper = 2200
+            elif nirspec == 2:
+                lower = 1760
+                upper = 2110
+            elif nirspec == 3:
+                lower = 1670
+                upper = 2010
+            elif nirspec == True:
+                print('danger! update!!!')
+            else: 
+                lower = 1670
+                upper = 2200
+            
+            if scorched_earth == True: # not edge, ~ operator
+                for i in range(lower, upper):
+                    data[i][~ edge] = 0 
+            else:
+                for i in range(lower, upper):
+                    where_are_nans_nirspec = np.isnan(data[i]) 
+                    # make 0 only if data[i] is nan, and data[0] is not nan (AND NOT, & ~ operator)
+                    data[i][where_are_nans_nirspec & ~ edge] = 0
+
             for y, x in ((y, x) for y in range(self.shape[0]) for x in range(self.shape[1])):
-                if any(where_are_nans[:,y,x]) == True and where_are_nans[0,y,x] == False:
+                if any(where_are_nans[:,y,x]) == True and edge[y,x] == False:
                     for i in range(1, N):
-                        if where_are_nans[i,y,x] == True:
+                        if where_are_nans[i,y,x] == True and data[i,y,x] != 0:
                             data[i,y,x] = data[i-1,y,x]
 
         else:
             for y, x in ((y, x) for y in range(self.shape[0]) for x in range(self.shape[1])):
-                if any(where_are_nans[:,y,x]) == True and where_are_nans[0,y,x] == False:
+                if any(where_are_nans[:,y,x]) == True and edge[y,x] == False:
                     for i in range(1, N):
                         if where_are_nans[i,y,x] == True:
                             data[i,y,x] = data[i-1,y,x]
@@ -300,7 +331,7 @@ class DataCube:
         
         
         
-    def trim_fov(self, region_file):
+    def trim_fov(self, region_file, original_data=False):
         """
         replaces noisy edge pixels with nans, using a provided region file generated in ds9.
         does not trim original_data. 
@@ -309,6 +340,8 @@ class DataCube:
         ----------
         region_file : string
             file location of the region file.
+        original_data : boolean
+            whether to also trim the original data.
         """     
         
         data = self.data
@@ -329,7 +362,11 @@ class DataCube:
         
         self.data = data
         self.error = error
-
+        
+        if original_data == True:
+            original_data = self.original_data
+            original_data = regmask[np.newaxis, :, :]*original_data
+            self.original_data = original_data
 
     
     def mask_line(self, wave_list, tight=False):
@@ -487,7 +524,7 @@ class DataCube:
         ap_x, ap_method, ext, ap_lb, ap_ub = ap_file
         ext = ext.astype(np.int64)
         
-        spline_cont = pahf.spline_from_anchor_points(
+        spline_cont, anchor_points = pahf.spline_from_anchor_points(
             wavelengths, 
             data, 
             ap_x, 
@@ -497,7 +534,7 @@ class DataCube:
             ap_ub=ap_ub)
         
         self.spline_cont = spline_cont
-        self.anchor_points = ap_x # note in old version this is a file loc
+        self.anchor_points = anchor_points
         
 
     
@@ -735,6 +772,12 @@ class DataCube:
         data_a = self.data
         data_b = DataCube2.data
         
+        if nirspec_to_miri == True:
+            # if stitching nirspec to miri, overlap is 4.9-5.25 micron. Limit nirspec to 5.1
+            end_in = np.argmin(abs(wave_a - 5.1000))
+            wave_a = wave_a[:end_in]
+            data_a = data_a[:end_in]
+        
         # find where wavelength overlap begins and ends
         overlap_begin = np.argmin(abs(wave_a - wave_b[0]))
         overlap_end = np.argmin(abs(wave_b - wave_a[-1]))
@@ -772,6 +815,9 @@ class DataCube:
         original_temp = DataCube2.original_data + offset
         original_data = np.concatenate((self.original_data[:lower_ind], original_temp[upper_ind:]), axis=0)
         
+        # lastly stitch errors, no offset but same val
+        error_data = np.concatenate((self.error[:lower_ind], DataCube2.error[upper_ind:]), axis=0)
+        
         overlap = lower_ind #(lower_index, upper_index)
         
         # add info to DataCube
@@ -779,6 +825,9 @@ class DataCube:
         self.original_data = original_data
         self.data = data
         self.overlap.append(overlap)
+        self.error = error_data
+        
+        self.offset = offset
         
         
 
@@ -862,6 +911,7 @@ class DataCube:
         """     
         data = self.data
         original_data = self.original_data
+        error = self.error
         
         #defining current size with trimmed beginning if specified
         size_y = len(data[0,:,0]) 
@@ -887,6 +937,7 @@ class DataCube:
         rebinned_size_x =  int(reduced_size_x/N)
         rebinned_data = np.zeros((size_wavelength, rebinned_size_y, rebinned_size_x))
         rebinned_original_data = np.zeros((size_wavelength, rebinned_size_y, rebinned_size_x))
+        rebinned_error = np.zeros((size_wavelength, rebinned_size_y, rebinned_size_x))
         
         for y in range(y_start, size_y, N):
             for x in range(x_start, size_x, N):
@@ -896,13 +947,20 @@ class DataCube:
                 temp_data = np.nanmean(data[:, y : y + N, x : x + N], axis=(1,2))
                 temp_original_data = np.nanmean(original_data[:, y : y + N, x : x + N], axis=(1,2))
                 
+                # error propagation over the pixels to be put in 1 bin
+                temp_error1 = error**2
+                temp_error2 = np.nansum(temp_error1[:, y : y + N, x : x + N], axis=(1,2))
+                temp_error = (temp_error2**0.5)/(N**2)
+                
                 #adding new pixel to array. y/N and x/N should always be integers, because the remainder was removed above.
                 rebinned_data[:, int((y - y_start)/N), int((x - x_start)/N)] = temp_data
                 rebinned_original_data[:, int((y - y_start)/N), int((x - x_start)/N)] = temp_original_data
+                rebinned_error[:, int((y - y_start)/N), int((x - x_start)/N)] = temp_error
         
         # replacing data and sizes
         self.data = rebinned_data
         self.original_data = rebinned_original_data
+        self.error = rebinned_error
         self.shape = ([rebinned_size_y, rebinned_size_x])
         
         # replace rand_index if it exists
