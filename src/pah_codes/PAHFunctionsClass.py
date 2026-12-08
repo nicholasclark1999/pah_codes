@@ -19,7 +19,8 @@ RECENT CHANGES
 # made anchor_points arg 3d always
 # made regrid able to handle errors
 # made calc_cont spline able to handle anchor cubs where they are specified, update single pixels, support for global cont
-# 
+
+# added smooth_spectra method
 
 
 
@@ -55,6 +56,9 @@ import astropy.units as u
 # needed for region function
 import regions
 from astropy.wcs import wcs
+
+# needed for smoothing
+from scipy.signal import savgol_filter
 
 # warning supression
 import warnings
@@ -384,6 +388,131 @@ class DataCube:
         
         new_data = pahf.line_replacement(wavelengths, data, wave_list, tight=tight)
         self.data = new_data
+        
+        
+        
+    def smooth_spectra(self, window_size, poly=3, smooth_range=[(0, 0)], careful_replace=False, nirspec=None):
+        """
+        Savgol smoothing method applied over the spectral dimension of the data cube. 
+
+        Parameters
+        ----------
+        window_size : int
+            length of the window used in the filter, bigger values are more smooth, must be smaller than data length.
+        poly : int
+            polynomial order to be used
+        smooth_range : list of tuples
+            if the whole data range is not used, the tuple of start, end is given. Needs to be larger than window_size.
+            (0, x) starts at beginning of range to x, (x, 0) starts at x and goes to end of data. Multiple tuples can
+            be specified if need be, for example to smooth the beginning and ending range but not the middle.
+        careful_replace : bool
+            filter uses a special fit to deal with replacing the first and last window_length//2 data points. 
+                If True, the filter is applied an extra window // 2 at the beginning and end, so this extra data is
+                used instead of a polynomial fit, makes the transition at the boundary a better fit.
+                
+        nirspec : int, optional
+            ensures the smoothing does not consider the gap, works best if all data in the gap range was removed previously.
+        """
+        
+        wavelengths = self.wavelengths
+        data = self.data
+        
+        N = len(wavelengths)
+        
+        if nirspec is not None:
+            # gap is depends on IFU grating filter combo, use largest possible gap extent, just in case
+            # segment 1, g140h-f100lp (1.4078-1.4858)
+            if nirspec == 1: 
+                nl_ind = 1860
+                nu_ind = 2200
+            # segment 2, g235h-f170lp (2.3607-2.4915)
+            elif nirspec == 2: 
+                nl_ind = 1760
+                nu_ind = 2110
+            # segment 3, g395h-f290lp (3.9828-4.1809) 
+            elif nirspec == 3: 
+                nl_ind = 1670
+                nu_ind = 2010
+            # segment not specified, so can accompdate all gaps at the cost of discarding more data
+            else: 
+                nl_ind = 1670
+                nu_ind = 2200
+        
+        # determine what regions to smooth
+        for m, tup_m in enumerate(smooth_range):
+            lw, uw = tup_m
+            l_ind = 0
+            if lw != 0:
+                l_ind = np.argmin(abs(wavelengths - lw))
+            u_ind = N
+            if uw != 0:
+                u_ind =  np.argmin(abs(wavelengths - uw))
+            # new set of indices to keep track of for careful replace
+            if careful_replace == True:
+                if l_ind == 0:
+                    l_ind_sg = 0
+                    l_bound = 0
+                else:
+                    l_ind_sg = max(0, l_ind - window_size)
+                    l_bound = l_ind - l_ind_sg
+                if u_ind == N:
+                    u_ind_sg = N
+                    u_bound = N + l_bound
+                else:
+                    u_ind_sg = min(N, u_ind + window_size)
+                    u_bound = l_bound + u_ind - l_ind
+                # print(l_bound, u_bound)
+                # print(l_ind, u_ind)
+                
+                # yes careful_replace, yes nirspec
+                if nirspec is not None:
+                    # applying filter based on bounds with respect to gap
+                    # both above gap or both below gap, no problem
+                    if (u_ind_sg <= nl_ind) or (l_ind_sg >= nu_ind):
+                        data_sg = savgol_filter(data[l_ind_sg : u_ind_sg], window_size, poly, axis=0)
+                        data[l_ind : u_ind] = data_sg[l_bound : u_bound]
+                    # bounds in the gap
+                    elif (l_ind_sg > nl_ind and l_ind_sg < nu_ind):
+                        data_sg = savgol_filter(data[nu_ind : u_ind_sg], window_size, poly, axis=0)
+                        data[nu_ind : u_ind] = data_sg[: u_bound]
+                    elif (u_ind > nl_ind and u_ind < nu_ind):
+                        data_sg = savgol_filter(data[l_ind_sg : nl_ind], window_size, poly, axis=0)
+                        data[l_ind : nl_ind] = data_sg[l_bound :]
+                    # gap is in between bounds
+                    else:
+                        data_sg1 = savgol_filter(data[l_ind_sg : nl_ind], window_size, poly, axis=0)
+                        data[l_ind : nl_ind] = data_sg1[l_bound :]
+                        
+                        data_sg2 = savgol_filter(data[nu_ind : u_ind_sg], window_size, poly, axis=0)
+                        data[nu_ind : u_ind] = data_sg2[: u_bound]
+                
+                # yes careful_replace, no nirspec
+                else:
+                    data_sg = savgol_filter(data[l_ind_sg : u_ind_sg], window_size, poly, axis=0)
+                    data[l_ind : u_ind] = data_sg[l_bound : u_bound]
+        
+        # no careful_replace, yes nirspec
+        else:
+            if nirspec is not None:
+                # applying filter based on bounds with respect to gap
+                # both above gap or both below gap, no problem
+                if (u_ind <= nl_ind) or (l_ind >= nu_ind):
+                    data[l_ind : u_ind] = savgol_filter(data[l_ind : u_ind], window_size, poly, axis=0)
+                # bounds in the gap
+                elif (l_ind > nl_ind and l_ind < nu_ind):
+                    data[nu_ind : u_ind] = savgol_filter(data[nu_ind : u_ind], window_size, poly, axis=0)
+                elif (u_ind > nl_ind and u_ind < nu_ind):
+                    data[l_ind : nl_ind] = savgol_filter(data[l_ind : nl_ind], window_size, poly, axis=0)
+                # gap is in between bounds
+                else:
+                    data[l_ind : nl_ind] = savgol_filter(data[l_ind : nl_ind], window_size, poly, axis=0)
+                    data[nu_ind : u_ind] = savgol_filter(data[nu_ind : u_ind], window_size, poly, axis=0)
+        
+            # no careful_replace, no nirspec
+            else:
+                data[l_ind : u_ind] = savgol_filter(data[l_ind : u_ind], window_size, poly, axis=0)
+
+        self.data = data
 
         
         

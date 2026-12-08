@@ -1058,7 +1058,7 @@ def group_point(
                         )
                 ap_y[1,i,j], ap_ind_cube[1,i,j] = anchor_point(
                         data[:,i,j][:,new,new], 
-                        ap_ind_cube[i,j], 
+                        ap_ind_cube1[i,j], 
                         ap_method=3, 
                         ext=ext[1], 
                         ap_lb_ind=new_lower_ind[i,j], 
