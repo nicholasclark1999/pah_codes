@@ -649,7 +649,7 @@ class DataCube:
         # subtract global_spline_cont if enabled
         if global_cont_sub == True:
             data -= self.global_spline_cont
-            
+        
         # ap info type
         if isinstance(ap_file_loc, str) == True:
             # ap_file comes from txt file
@@ -697,8 +697,13 @@ class DataCube:
                 self.global_anchor_points = anchor_points
         else:
             if update_pix is not None:
-                self.spline_cont[:, y_ind, x_ind] = spline_cont[:, y_ind, x_ind]
-                self.anchor_points[:, y_ind, x_ind] = anchor_points[:, y_ind, x_ind]
+                self.spline_cont[:, y_ind, x_ind] = spline_cont[:, 0, 0]
+                self.anchor_points[:, y_ind, x_ind] = anchor_points[:, 0, 0]
+                
+                # make sure nothing went wrong
+                if spline_cont[1000, 0, 0] == 0:
+                    print(y_ind, x_ind)
+                
             else:
                 self.spline_cont = spline_cont
                 self.anchor_points = anchor_points
@@ -731,6 +736,8 @@ class DataCube:
         if cont_sub is not None:
             if 'mbb' in cont_sub:
                 data -= self.mbb_cont
+            if 'global' in cont_sub:
+                data -= self.global_spline_cont
             if 'spline' in cont_sub:
                 data -= self.spline_cont
         
@@ -797,6 +804,8 @@ class DataCube:
             # subtract conts from data
             if 'mbb' in cont_sub:
                 data -= self.mbb_cont[feature_start : feature_end]
+            if 'global' in cont_sub:
+                data -= self.global_spline_cont[feature_start : feature_end]
             if 'spline' in cont_sub:
                 data -= self.spline_cont[feature_start : feature_end]
             if 'local' in cont_sub:
@@ -804,15 +813,15 @@ class DataCube:
                 data -= self.local_cont[feature_start : feature_end]
                 data[np.isnan(data)] = 0
         
-        # calculating max
-        max_data = np.copy(data)
-        if max_bounds is not None:
-            if max_bounds[0] > wavelengths[0] and max_bounds[1] < wavelengths[-1]:
-                max_start =  np.argmin(abs(wavelengths - max_bounds[0]))
-                max_end = np.argmin(abs(wavelengths - max_bounds[1]))
-                max_data = data[max_start : max_end]
+        # # calculating max
+        # max_data = np.copy(data)
+        # if max_bounds is not None:
+        #     if max_bounds[0] > wavelengths[0] and max_bounds[1] < wavelengths[-1]:
+        #         max_start =  np.argmin(abs(wavelengths - max_bounds[0]))
+        #         max_end = np.argmin(abs(wavelengths - max_bounds[1]))
+        #         max_data = data[max_start : max_end]
             
-        max_val = pahf.cube_max(max_data)
+        # max_val = pahf.cube_max(max_data)
     
         # changing units 
         si_cube = np.zeros(data.shape)*(u.W/((u.m**2)*u.micron*u.sr))
@@ -836,12 +845,12 @@ class DataCube:
             # check if feature_integrals dict exists, create it if it doesnt
             if hasattr(self, 'feature_integrals') == True:
                 self.feature_integrals[feature_name] = integral
-                self.feature_max[feature_name] = max_val
+                # self.feature_max[feature_name] = max_val
                 self.feature_bounds[feature_name] = feature_bounds
                 self.feature_cont_type[feature_name] = cont_sub
             else:
                 self.feature_integrals = {feature_name : integral}
-                self.feature_max = {feature_name : max_val}
+                # self.feature_max = {feature_name : max_val}
                 self.feature_bounds = {feature_name : feature_bounds}
                 self.feature_cont_type = {feature_name : cont_sub}
                 

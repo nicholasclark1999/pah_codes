@@ -1203,6 +1203,7 @@ def spline_from_anchor_points(
                 spl_func = make_splrep(ap_x_cube[:, i, j], ap_y[:, i, j])
                 spl[:, i, j] = spl_func(wavelengths)
             except:
-                pass
+                print(ap_x_cube[:, i, j])
+                # pass
         
     return spl, ap_x_cube
